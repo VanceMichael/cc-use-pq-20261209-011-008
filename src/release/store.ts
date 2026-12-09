@@ -71,6 +71,10 @@ async function readFolder(dir: string): Promise<{receiptBytes: Buffer; wav: Buff
   return {receiptBytes, wav};
 }
 
+export async function readReceiptFolder(dir: string): Promise<{receiptBytes: Buffer; wav: Buffer}> {
+  return readFolder(dir);
+}
+
 export async function readPackage(dir: string, desk?: Desk): Promise<Receipt> {
   const {receiptBytes, wav} = await readFolder(dir);
   return desk ? confirmSource(desk, receiptBytes, wav) : inspectPackage(receiptBytes, wav);

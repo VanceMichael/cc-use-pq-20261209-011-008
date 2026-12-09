@@ -50,7 +50,7 @@ interface Taking {
   defects: TrackProblem[];
 }
 
-function bindTracks(
+export function bindTracks(
   cue: Cue,
   request: ClipRequest,
   entry: TakeInventory | undefined,
@@ -75,6 +75,62 @@ function evidenceFor(slice: TrackSlice): Evidence {
   return {track: slice.track, signal: measure(slice.samples, slice.start), proofs: slice.proofs};
 }
 
+/**
+ * Pure verdict assembly shared by the fully-loaded Desk and the sparse
+ * archive desk: coverage, rights and signal rules are evaluated identically.
+ */
+export function assembleDecision(
+  program: Program,
+  rights: Rights,
+  programFingerprint: string,
+  rightsFingerprint: string,
+  request: ClipRequest,
+  cue: Cue,
+  entry: TakeInventory | undefined,
+  extraReasons: readonly string[] = [],
+): Assessment {
+  const {mic, bed, defects} = bindTracks(cue, request, entry);
+  const use = ruleOn(rights, cue, request);
+  const reasons: string[] = [];
+  if (!entry) reasons.push('capture-missing');
+  for (const defect of defects) {
+    if (defect.gaps.length) reasons.push(defect.track + '-gap');
+    if (defect.conflicts.length) reasons.push(defect.track + '-overlap');
+  }
+  if (use.missing.length) reasons.push('use-uncovered');
+  if (use.held.length) reasons.push('use-held');
+
+  const micEvidence = mic && evidenceFor(mic);
+  const bedEvidence = bed && evidenceFor(bed);
+  const evidence = [micEvidence, bedEvidence].filter((item): item is Evidence => item !== undefined);
+  const preview = mic && !defects.length ? makePreview(request.sound, mic, bed) : undefined;
+  const output = preview ? measure(preview.samples, request.start) : null;
+  if (output && micEvidence && preview) {
+    reasons.push(...signalIssues(micEvidence.signal, bedEvidence?.signal, output, cue.limits, preview.mixSaturations));
+  }
+  reasons.push(...extraReasons);
+  const decision: Decision = {
+    accepted: !reasons.length,
+    request,
+    show: program.id,
+    edition: program.edition,
+    program: programFingerprint,
+    rights: rightsFingerprint,
+    cue: cue.id,
+    take: cue.take,
+    device: cue.device,
+    revision: cue.revision,
+    capture: entry?.capture ?? null,
+    coverage: defects,
+    evidence,
+    output,
+    mixSaturations: preview?.mixSaturations ?? 0,
+    use,
+    reasons,
+  };
+  return decision.accepted && preview ? {decision, samples: preview.samples} : {decision};
+}
+
 export class Desk {
   readonly program: Program;
   readonly rights: Rights;
@@ -97,45 +153,8 @@ export class Desk {
     const request = readRequest(raw);
     const cue = locate(this.program, request);
     const entry = this.inventory.get(cue.take, cue.device, cue.revision);
-    const {mic, bed, defects} = bindTracks(cue, request, entry);
-    const use = ruleOn(this.rights, cue, request);
-    const reasons: string[] = [];
-    if (!entry) reasons.push('capture-missing');
-    for (const defect of defects) {
-      if (defect.gaps.length) reasons.push(defect.track + '-gap');
-      if (defect.conflicts.length) reasons.push(defect.track + '-overlap');
-    }
-    if (use.missing.length) reasons.push('use-uncovered');
-    if (use.held.length) reasons.push('use-held');
-
-    const micEvidence = mic && evidenceFor(mic);
-    const bedEvidence = bed && evidenceFor(bed);
-    const evidence = [micEvidence, bedEvidence].filter((item): item is Evidence => item !== undefined);
-    const preview = mic && !defects.length ? makePreview(request.sound, mic, bed) : undefined;
-    const output = preview ? measure(preview.samples, request.start) : null;
-    if (output && micEvidence && preview) {
-      reasons.push(...signalIssues(micEvidence.signal, bedEvidence?.signal, output, cue.limits, preview.mixSaturations));
-    }
-    const decision: Decision = {
-      accepted: !reasons.length,
-      request,
-      show: this.program.id,
-      edition: this.program.edition,
-      program: this.programFingerprint,
-      rights: this.rightsFingerprint,
-      cue: cue.id,
-      take: cue.take,
-      device: cue.device,
-      revision: cue.revision,
-      capture: entry?.capture ?? null,
-      coverage: defects,
-      evidence,
-      output,
-      mixSaturations: preview?.mixSaturations ?? 0,
-      use,
-      reasons,
-    };
-    return decision.accepted && preview ? {decision, samples: preview.samples} : {decision};
+    return assembleDecision(this.program, this.rights, this.programFingerprint,
+      this.rightsFingerprint, request, cue, entry);
   }
 
   readInventory(): {

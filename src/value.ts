@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 
-export type ErrorKind = 'format' | 'budget' | 'input' | 'coverage' | 'conflict' | 'receipt';
+export type ErrorKind = 'format' | 'budget' | 'input' | 'coverage' | 'conflict' | 'receipt' | 'io';
 
 export class DeskError extends Error {
   constructor(readonly kind: ErrorKind, message: string, readonly offset?: number) {

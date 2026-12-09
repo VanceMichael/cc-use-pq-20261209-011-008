@@ -33,6 +33,8 @@ export interface Block extends BlockInput {
   end: number;
   digest: string;
   ordinal: number;
+  offset: number;
+  recordBytes: number;
 }
 
 export interface Capture extends Omit<CaptureInput, 'blocks'> {
@@ -114,6 +116,48 @@ function writeBlock(block: BlockInput): Buffer {
   return out.finish();
 }
 
+export interface DecodedBlock {
+  block: Block;
+  coding: number;
+  payload: Buffer;
+  payloadOffset: number;
+}
+
+export function decodeBlockRecord(body: Buffer, ordinal: number, startOfBlock: number): DecodedBlock {
+  const input = new Reader(body.subarray(startOfBlock));
+  const channel = input.u8();
+  if (channel !== 0 && channel !== 1) input.fail('unknown track code');
+  const coding = input.u8();
+  const start = input.u32();
+  const count = input.u16();
+  if (count === 0 || count > MAX_BLOCK_SAMPLES || start + count > MAX_FRAME) {
+    input.fail('invalid sample interval');
+  }
+  const length = input.u16();
+  if (length < 2 || length > MAX_BLOCK_SAMPLES * 3) input.fail('invalid block payload length');
+  const payloadOffset = input.offset;
+  const payload = input.chunk(length);
+  const protectedBytes = body.subarray(startOfBlock, startOfBlock + input.offset);
+  const stored = input.chunk(HASH_BYTES);
+  if (!timingSafeEqual(digest(protectedBytes), stored)) input.fail('block digest mismatch');
+  return {
+    block: {
+      track: channel === 0 ? 'mic' : 'bed',
+      encoding: coding === DELTA ? 'delta' : 'pcm',
+      start,
+      end: start + count,
+      samples: readSamples(payload, count, coding, startOfBlock + payloadOffset),
+      digest: stored.toString('hex'),
+      ordinal,
+      offset: startOfBlock,
+      recordBytes: input.offset,
+    },
+    coding,
+    payload,
+    payloadOffset: startOfBlock + payloadOffset,
+  };
+}
+
 function readBlock(input: Reader, ordinal: number, source: Buffer): Block {
   const startOfBlock = input.offset;
   const channel = input.u8();
@@ -139,6 +183,8 @@ function readBlock(input: Reader, ordinal: number, source: Buffer): Block {
     samples: readSamples(payload, count, coding, payloadOffset),
     digest: stored.toString('hex'),
     ordinal,
+    offset: startOfBlock,
+    recordBytes: input.offset - startOfBlock,
   };
 }
 
@@ -163,6 +209,55 @@ export function encodeCapture(capture: CaptureInput): Buffer {
   }
   const bytes = out.finish();
   return Buffer.concat([bytes, digest(bytes)]);
+}
+
+export interface BlockLocator {
+  offset: number;
+  recordBytes: number;
+  payloadLength: number;
+}
+
+export interface CaptureHeader {
+  show: string;
+  device: string;
+  take: string;
+  revision: number;
+  rate: number;
+  blocks: BlockLocator[];
+  bodyBytes: number;
+}
+
+export function readCaptureHeader(bytes: Buffer): CaptureHeader {
+  if (bytes.length <= HASH_BYTES) throw new DeskError('format', 'missing capture body', 0);
+  const body = bytes.subarray(0, -HASH_BYTES);
+  const input = new Reader(body);
+  if (!input.chunk(4).equals(SIGNATURE)) input.fail('unknown capture signature');
+  const rate = input.u16();
+  if (rate !== RATE) input.fail('unsupported sample rate');
+  const show = input.identifier('show');
+  const device = input.identifier('device');
+  const take = input.identifier('take');
+  const revision = input.u16();
+  if (!revision) input.fail('revision zero is reserved');
+  const count = input.u16();
+  if (!count || count > MAX_BLOCKS || count * 44 > input.remaining) input.fail('impossible block count');
+  const blocks: BlockLocator[] = [];
+  for (let ordinal = 0; ordinal < count; ordinal++) {
+    const offset = input.offset;
+    input.advance(2);
+    const start = input.u32();
+    const sampleCount = input.u16();
+    if (sampleCount === 0 || sampleCount > MAX_BLOCK_SAMPLES || start + sampleCount > MAX_FRAME) {
+      input.fail('invalid sample interval');
+    }
+    const payloadLength = input.u16();
+    if (payloadLength < 2 || payloadLength > MAX_BLOCK_SAMPLES * 3) input.fail('invalid block payload length');
+    const recordBytes = 10 + payloadLength + HASH_BYTES;
+    input.advance(payloadLength + HASH_BYTES);
+    blocks.push({offset, recordBytes, payloadLength});
+  }
+  input.end('capture');
+  return {show, device, take, revision, rate, blocks, bodyBytes: body.length};
 }
 
 export function decodeCapture(bytes: Buffer): Capture {

@@ -85,9 +85,7 @@ function payload(decision: Decision, wav: Buffer): Omit<Receipt, 'uid'> {
   };
 }
 
-export function issue(desk: Desk, request: unknown): Package | {denied: Decision} {
-  const {decision, samples} = desk.assess(request);
-  if (!samples) return {denied: decision};
+export function buildPackage(decision: Decision, samples: Int16Array): Package {
   const wav = toWave(samples);
   const body = payload(decision, wav);
   const receipt = {...body, uid: sha(canonical(body))};
@@ -95,6 +93,12 @@ export function issue(desk: Desk, request: unknown): Package | {denied: Decision
     throw new DeskError('budget', 'proof record exceeds the receipt byte limit');
   }
   return {receipt, wav};
+}
+
+export function issue(desk: Desk, request: unknown): Package | {denied: Decision} {
+  const {decision, samples} = desk.assess(request);
+  if (!samples) return {denied: decision};
+  return buildPackage(decision, samples);
 }
 
 export function parseReceipt(bytes: Uint8Array): Receipt {

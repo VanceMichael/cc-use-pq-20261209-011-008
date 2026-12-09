@@ -29,6 +29,10 @@ export class Reader {
     return result;
   }
 
+  advance(size: number): void {
+    this.chunk(size);
+  }
+
   u8(): number {
     return this.chunk(1)[0]!;
   }

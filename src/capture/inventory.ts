@@ -30,7 +30,7 @@ export interface TakeInventory {
 }
 
 const MAX_INPUTS = 24;
-const MAX_INPUT_BYTES = 32 * 1024 * 1024;
+const MAX_INPUT_BYTES = 48 * 1024 * 1024;
 
 function ambiguous(window: Span, blocks: readonly IndexedBlock[]): Span[] {
   const result: Span[] = [];
